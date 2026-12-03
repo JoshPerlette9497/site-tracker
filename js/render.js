@@ -2916,14 +2916,21 @@ function openPlaybookEditorModal(){
 function openPlaybookRuleModal(ruleId){
   const existing = ruleId ? state.playbook.find(r=>r.id===ruleId) : null;
   const r = existing || {id:null, phase:'', anchor:'start', offsetDays:0, type:'check', text:'', trade:'', hiddenBy:null, cost:'medium', season:'all', projects:['all'], gate:false, chain:'', needsInput:false, inputNote:'', active:true};
-  const phaseOpts = (Array.isArray(state.phaseSequence)?state.phaseSequence:[]).map(p=>`<option value="${escapeHtml(p)}"></option>`).join('');
+  // A real <select> - not a text input + datalist - since datalist's
+  // "suggestions" don't reliably show as a tappable dropdown on mobile
+  // (iOS Safari in particular just renders it as a plain text box, same
+  // underlying issue documented for <select> itself elsewhere in this
+  // app). phaseSequenceOptions() is the same helper every other phase
+  // dropdown in the app (Log Round) already uses, so this one behaves
+  // identically - same Pre-X ordering, same safety net that keeps a
+  // retired/typo'd value selectable rather than silently dropping it.
+  const phaseOpts = phaseSequenceOptions(r.phase).map(p=>`<option value="${escapeHtml(p)}" ${r.phase===p?'selected':''}>${escapeHtml(p)}</option>`).join('');
   const projectNames = [...new Set(state.units.map(u=>u.project).filter(Boolean))];
 
   showModal(`
     <h2>${existing?'Edit Rule':'Add Rule'}</h2>
-    <label>Phase (must match a phaseSequence entry)</label>
-    <input id="prPhase" list="prPhaseList" value="${escapeHtml(r.phase)}">
-    <datalist id="prPhaseList">${phaseOpts}</datalist>
+    <label>Phase</label>
+    <select id="prPhase"><option value="">—</option>${phaseOpts}</select>
     <div class="field-row">
       <div><label>Anchor</label>
         <select id="prAnchor">
