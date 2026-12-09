@@ -1561,6 +1561,34 @@ async function finishQcInspection(inspectionId, decisions){
     await sset('checklistGroups', state.checklistGroups);
     await sset('checklistVersions', state.checklistVersions);
   }
+
+  /* Syncs this inspection's Pass/Issue/N/A results onto the unit's
+     ongoing completion checkboxes (groupInstances.itemStatus - the
+     "Ongoing completion tracking" list on the unit's card, which is what
+     groupStatus() actually reads to decide whether the card shows Done).
+     Before this, finishing a QC Check didn't touch itemStatus at all, so
+     Josh had to separately re-check every item's plain checkbox right
+     after already marking it Pass/Issue/N/A here - the same list, done
+     twice. Pass and N/A both count as "handled, nothing left to do here";
+     Issue clears the checkbox even if it was previously checked, since a
+     real problem was just found. An item this inspection never answered
+     (skipped) is left exactly as it was - Finish shouldn't silently check
+     off something nobody actually looked at. */
+  const gi = state.groupInstances.find(x=>x.unitId===insp.unitId && x.groupId===insp.groupId);
+  if(gi){
+    let giChanged = false;
+    for(const item of insp.checklistSnapshot){
+      const result = insp.itemResults[item.id];
+      if(!result) continue;
+      const shouldBeChecked = (result==='pass' || result==='na');
+      if(!!gi.itemStatus[item.id] !== shouldBeChecked){
+        gi.itemStatus[item.id] = shouldBeChecked;
+        giChanged = true;
+      }
+    }
+    if(giChanged) await sset('groupInstances', state.groupInstances);
+  }
+
   insp.completedAt = new Date().toISOString();
   insp.status = 'completed';
   await sset('qcInspections', state.qcInspections);
