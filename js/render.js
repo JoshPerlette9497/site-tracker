@@ -3149,7 +3149,13 @@ function renderWeekViewGrid(dates){
   const itemsByDay = {};
   for(const day of dates) itemsByDay[day] = weekViewItemsForDay(day);
 
-  let html = `<div class="wv-grid" style="grid-template-columns:56px repeat(${dates.length}, 1fr);">`;
+  // minmax(110px, 1fr), not a plain 1fr: on a wide screen columns still
+  // just fill the available width evenly, but on a screen too narrow to
+  // fit all 7 at a readable 110px each, the grid overflows its .wv-scroll
+  // wrapper and scrolls sideways instead of squeezing chip text unreadably
+  // thin - the whole reason a different day is reachable (and droppable)
+  // on a phone at all.
+  let html = `<div class="wv-grid" style="grid-template-columns:56px repeat(${dates.length}, minmax(110px, 1fr));">`;
   html += `<div class="wv-hour-col"></div>`;
   for(const day of dates){
     html += `<div class="wv-day-header ${day===today?'wv-today-col':''}">${weekViewDayLabel(day)}<div class="wv-day-date">${fmtDate(day)}</div></div>`;
@@ -3173,67 +3179,42 @@ function renderWeekViewGrid(dates){
 }
 
 function renderBriefWeekView(){
-  const isMobile = window.innerWidth < 700;
-  const anchor = isMobile ? (weekViewMobileDay || todayISO()) : (weekViewAnchorDate || todayISO());
-  const dates = isMobile ? [anchor] : weekDatesFor(anchor);
+  const anchor = weekViewAnchorDate || todayISO();
+  const dates = weekDatesFor(anchor);
 
   let html = briefModeToggleHtml();
   html += `<div class="section-title">Week View<span style="display:flex; gap:6px;">
-    ${isMobile
-      ? `<button class="btn small ghost" id="wvPrevNav">←</button><button class="btn small ghost" id="wvTodayBtn">Today</button><button class="btn small ghost" id="wvNextNav">→</button>`
-      : `<button class="btn small ghost" id="wvPrevNav">←</button><button class="btn small ghost" id="wvTodayBtn">This Week</button><button class="btn small ghost" id="wvNextNav">→</button>`}
+    <button class="btn small ghost" id="wvPrevNav">←</button><button class="btn small ghost" id="wvTodayBtn">This Week</button><button class="btn small ghost" id="wvNextNav">→</button>
     <button class="btn small" id="wvPatternsBtn">Patterns</button>
   </span></div>`;
-  html += `<div class="helptext" style="margin:0 4px 10px;">Drag anything by its label into a slot. Nothing here auto-schedules or auto-reshuffles — this is just for placing things by hand so Josh can review patterns later.</div>`;
-  html += renderWeekViewGrid(dates);
+  html += `<div class="helptext" style="margin:0 4px 10px;">Drag anything by its label into a slot — on a narrow screen, scroll sideways first to bring the day you want into view, then drag. Nothing here auto-schedules or auto-reshuffles — this is just for placing things by hand so Josh can review patterns later.</div>`;
+  html += `<div class="wv-scroll">${renderWeekViewGrid(dates)}</div>`;
 
   app.innerHTML = html;
   wireBriefModeToggle();
-  wireWeekViewControls(isMobile);
+  wireWeekViewControls();
   wireWeekViewDrag();
   wireWeekViewCallRows();
+  scrollWeekViewToToday();
 }
 
-function wireWeekViewControls(isMobile){
-  document.getElementById('wvPrevNav').onclick = ()=>{
-    if(isMobile) weekViewMobileDay = addDays(weekViewMobileDay||todayISO(), -1);
-    else weekViewAnchorDate = addDays(weekViewAnchorDate||todayISO(), -7);
-    render();
-  };
-  document.getElementById('wvNextNav').onclick = ()=>{
-    if(isMobile) weekViewMobileDay = addDays(weekViewMobileDay||todayISO(), 1);
-    else weekViewAnchorDate = addDays(weekViewAnchorDate||todayISO(), 7);
-    render();
-  };
-  document.getElementById('wvTodayBtn').onclick = ()=>{
-    if(isMobile) weekViewMobileDay = null; else weekViewAnchorDate = null;
-    render();
-  };
+/* Same full grid renders at every screen width (see the state comment
+   above weekViewAnchorDate in js/data.js for why) - on a screen too narrow
+   to show all 7 columns at a readable width, .wv-scroll just scrolls
+   sideways like any other wide table, via plain native scrolling rather
+   than custom swipe-detection JS. Scrolled so today's column starts in
+   view rather than always opening on Monday. */
+function scrollWeekViewToToday(){
+  const scrollEl = document.querySelector('.wv-scroll');
+  const todayCol = document.querySelector('.wv-day-header.wv-today-col');
+  if(scrollEl && todayCol) scrollEl.scrollLeft = Math.max(0, todayCol.offsetLeft - 56);
+}
+
+function wireWeekViewControls(){
+  document.getElementById('wvPrevNav').onclick = ()=>{ weekViewAnchorDate = addDays(weekViewAnchorDate||todayISO(), -7); render(); };
+  document.getElementById('wvNextNav').onclick = ()=>{ weekViewAnchorDate = addDays(weekViewAnchorDate||todayISO(), 7); render(); };
+  document.getElementById('wvTodayBtn').onclick = ()=>{ weekViewAnchorDate = null; render(); };
   document.getElementById('wvPatternsBtn').onclick = openWeekViewPatternsModal;
-  if(isMobile) wireWeekViewSwipe();
-}
-
-/* Simple threshold-based horizontal swipe on the grid background (not on
-   a chip itself, so it never fights with picking an item up) - arrow
-   buttons above are the reliable primary control; this is the "swipe
-   between days is fine" bonus the spec allows without requiring it. */
-function wireWeekViewSwipe(){
-  const grid = document.querySelector('.wv-grid');
-  if(!grid) return;
-  let startX=null, startY=null, active=false;
-  grid.addEventListener('pointerdown', (e)=>{
-    if(e.target.closest('.wv-chip')) return;
-    startX = e.clientX; startY = e.clientY; active = true;
-  });
-  grid.addEventListener('pointerup', (e)=>{
-    if(!active) return;
-    active = false;
-    const dx = e.clientX-startX, dy = e.clientY-startY;
-    if(Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)*1.5){
-      weekViewMobileDay = addDays(weekViewMobileDay||todayISO(), dx<0 ? 1 : -1);
-      render();
-    }
-  });
 }
 
 function wireWeekViewDrag(){
@@ -3250,12 +3231,23 @@ function wireWeekViewDrag(){
   });
 }
 
+/* Same pointerdown -> floating clone -> drop pattern as before, but now
+   rAF-throttled like the existing Suggested Plan reorder (wireDragReorder
+   above) instead of doing the clone-position update and elementFromPoint
+   hit-test directly inside the pointermove handler. Touchscreens can fire
+   pointermove far more often than the screen's own 60fps refresh rate, so
+   updating on every single event (the original version of this function)
+   does real layout work more often than the screen can even show,
+   which is what Josh felt as lag - this does the same work at most once
+   per displayed frame instead, exactly like the code it's modeled on. */
 function startWeekViewChipDrag(chip, e){
   const isBucket = chip.classList.contains('wv-calls-bucket');
   const itemId = chip.dataset.itemid;
   const bucketDay = chip.dataset.bucketday;
   const startRect = chip.getBoundingClientRect();
   const offsetX = e.clientX - startRect.left, offsetY = e.clientY - startRect.top;
+  let lastClientX = e.clientX, lastClientY = e.clientY;
+  const scrollEl = document.querySelector('.wv-scroll');
 
   const clone = chip.cloneNode(true);
   clone.classList.add('wv-dragging-clone');
@@ -3265,18 +3257,39 @@ function startWeekViewChipDrag(chip, e){
 
   let hoverCell = null;
   function clearHover(){ if(hoverCell) hoverCell.classList.remove('wv-dropcell-hover'); hoverCell = null; }
-  function onMove(ev){
-    clone.style.left = (ev.clientX - offsetX) + 'px';
-    clone.style.top = (ev.clientY - offsetY) + 'px';
-    const el = document.elementFromPoint(ev.clientX, ev.clientY);
+
+  // Holding near the left/right edge of the scrollable week while dragging
+  // scrolls it sideways, same EDGE/speed pattern the existing vertical
+  // drag (wireDragReorder above) already uses near the top/bottom of the
+  // screen - without this, a day more than about 2 columns away from
+  // wherever the drag started simply isn't reachable in one gesture.
+  const EDGE = 50, MAX_SPEED = 14;
+  function autoScroll(){
+    if(!scrollEl) return;
+    const rect = scrollEl.getBoundingClientRect();
+    if(lastClientX < rect.left + EDGE) scrollEl.scrollLeft -= MAX_SPEED * (1 - (lastClientX-rect.left)/EDGE);
+    else if(lastClientX > rect.right - EDGE) scrollEl.scrollLeft += MAX_SPEED * (1 - (rect.right-lastClientX)/EDGE);
+  }
+
+  let rafId = null;
+  function tick(){
+    clone.style.left = (lastClientX - offsetX) + 'px';
+    clone.style.top = (lastClientY - offsetY) + 'px';
+    autoScroll();
+    const el = document.elementFromPoint(lastClientX, lastClientY);
     let cell = el ? el.closest('.wv-dropcell') : null;
     // The Calls bucket only ever moves within its own day's column - a
     // call's day is fixed by whichever day it was added to, never changed
     // by dragging (see data.js's placeWeekViewCallBucket).
     if(isBucket && cell && cell.dataset.day!==bucketDay) cell = null;
     if(cell !== hoverCell){ clearHover(); if(cell){ cell.classList.add('wv-dropcell-hover'); hoverCell = cell; } }
+    rafId = requestAnimationFrame(tick);
   }
-  function onUp(){
+  rafId = requestAnimationFrame(tick);
+
+  const onMove = (ev)=>{ lastClientX = ev.clientX; lastClientY = ev.clientY; };
+  const onUp = ()=>{
+    cancelAnimationFrame(rafId);
     document.removeEventListener('pointermove', onMove);
     document.removeEventListener('pointerup', onUp);
     clone.remove();
@@ -3293,7 +3306,7 @@ function startWeekViewChipDrag(chip, e){
         render();
       })();
     }
-  }
+  };
   document.addEventListener('pointermove', onMove);
   document.addEventListener('pointerup', onUp);
 }

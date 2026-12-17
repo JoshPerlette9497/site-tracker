@@ -206,12 +206,18 @@
   .week-strip-bar-fill.over{background:var(--stamp-red);}
   .week-strip-day-mins{font-size:10px; color:var(--ink-dim);}
   /* Brief Tab Week View (time-blocking) - a CSS grid (hour-label column +
-     N day columns) shared by both layouts: desktop renders 7 day columns,
-     mobile renders 1 (see renderBriefWeekView in js/render.js). */
-  .wv-grid{display:grid; gap:3px; margin:0 0 20px; font-size:11px;}
+     7 day columns), same markup at every screen width (see
+     renderBriefWeekView in js/render.js). .wv-scroll scrolls it sideways
+     on a screen too narrow to show all 7 columns at a readable width,
+     same as any other wide table - that's also what makes dragging an
+     item onto a day that doesn't fit on screen yet possible on a phone:
+     scroll it into view first, then drag. */
+  .wv-scroll{overflow-x:auto; -webkit-overflow-scrolling:touch; margin:0 -4px 20px; padding:0 4px;}
+  .wv-grid{display:grid; gap:3px; font-size:11px;}
   .wv-hour-col{
     display:flex; align-items:center; justify-content:flex-end;
     padding:4px 6px 4px 0; color:var(--ink-dim); font-size:10px; font-weight:700; white-space:nowrap;
+    position:sticky; left:0; background:var(--paper); z-index:2;
   }
   .wv-day-header{
     text-align:center; font-weight:700; color:var(--ink); font-size:11px;
