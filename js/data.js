@@ -467,7 +467,7 @@ const DEFAULT_MASTER = [
 ];
 
 /* ---------- state ---------- */
-let state = { units:[], master:[], instances:[], defs:[], schedule:[], phaseSequence:[], playbook:[], phaseDurations:{}, playbookSettings:{}, checklistGroups:[], groupInstances:[], planOrder:[], safetyWalkthroughs:[], checklistVersions:[], qcInspections:[], fridayReviewCompletions:[] };
+let state = { units:[], master:[], instances:[], defs:[], schedule:[], phaseSequence:[], playbook:[], phaseDurations:{}, playbookSettings:{}, checklistGroups:[], groupInstances:[], planOrder:[], safetyWalkthroughs:[], checklistVersions:[], qcInspections:[], fridayReviewCompletions:[], timeBlockLog:[], callBucketHours:{} };
 let activeTab = 'brief';
 let selectedScheduleUnit = null;
 let selectedLogDate = null;
@@ -493,6 +493,17 @@ let qcReviewDraft = {};
 /* Week Overload strip (Brief tab) - which day's task list (if any) is
    currently expanded underneath the strip. Collapsed by default. */
 let expandedWeekStripDay = null;
+/* Brief Tab Week View (time-blocking) - which sub-view of the Brief tab is
+   showing, and the Week View's own navigation/UI state. weekViewAnchorDate
+   is any date inside the week the desktop grid is currently showing (null
+   = this week); weekViewMobileDay is the single date the phone layout is
+   currently showing (null = today). Both reset to "now" on their own, not
+   tied to each other, since a phone and a desktop viewing this app don't
+   need to stay in lockstep. */
+let briefViewMode = 'today';
+let weekViewAnchorDate = null;
+let weekViewMobileDay = null;
+let weekViewAddCallOpenFor = null;
 
 const LOG_HISTORY_SEED = [
 {date:'2026-08-04', content:"**AB03:** Stage 1 finish carpenter on site, finishing Thursday 8/6; cabinet install to follow 8/7–8/11. Josh corrected three undersized door openings in unit 2234 and 2236 basements same-day. CSM Flooring scheduled Fri 8/7 to level unit 2234 basement floor.\n**AB04:** Stage 1 finish carpenter on site, finishing Thursday 8/6; cabinet install to follow 8/7–8/11. Basement development for unit 2240 underway: IPD completed today, plumbers rough-in/finish tomorrow, HVAC rough-in 8/6, floor leveling 8/7, electrical rough-in 8/10, full inspection 8/11.\n**AB16:** Painters on site, finishing 8/6. CSM Flooring up next, 8/7–8/14.\n**AB17:** Plumbing final on site, finishing 8/6; HVAC final up next. Added deficiencies to verify shelves/mirrors installed and install Slokker Homes powder room mirror.\n**JB01:** Still waiting on permit to begin construction; following up with office/Scott on 8/7.\n**JB12:** No activity change. Following up with C+J Co on NC rate for slab pour.\n**JB20:** No activity change.\n**Site-wide:** Curb stop walk completed — deficiencies logged for AB02/06/07/08/11/12 and AB13–18. Punch list added: bollard light bases, bollard lights install, city sidewalk/81st St/AB18 path."},
@@ -534,6 +545,15 @@ async function loadAll(){
   state.planOrder = await sget('planOrder', []);
   state.fridayReviewCompletions = await sget('fridayReviewCompletions', []);
   state.safetyWalkthroughs = await sget('safetyWalkthroughs', []);
+  // Brief Tab Week View: an append-only history of every time-block
+  // placement/move/completion (its own key, not folded into `defs`, so a
+  // growing history never bloats the one blob every tab already reads on
+  // load - see runWeekViewPatterns() below for what reads it back) and
+  // where each day's Calls bucket itself currently sits in the grid (day ->
+  // hour|null), kept separate from the calls themselves since one bucket
+  // placement covers every call on that day at once.
+  state.timeBlockLog = await sget('timeBlockLog', []);
+  state.callBucketHours = await sget('callBucketHours', {});
   state.lastBackup = await sget('lastBackup', null);
   state.logHistory = await sget('logHistory', null);
   state.roundHistory = await sget('roundHistory', []);
@@ -560,6 +580,7 @@ async function loadAll(){
   await migrateAddRoughInPhasesToSequence_v1();
   await migratePlaybookSeed_v1();
   await migratePlaybookFillInputs_v1();
+  await migrateBriefWeekViewFields_v1();
   await migrateUnitNames();
   await migrateRoundsFields();
   await migrateDefIds();
@@ -1172,6 +1193,195 @@ async function migratePlaybookFillInputs_v1(){
   }
   if(changed) await sset('playbook', state.playbook);
   await sset('migrated_playbook_fill_inputs_v1', true);
+}
+
+/* Backfills the two fields the Brief Tab Week View needs on every existing
+   def, same one-time pattern as every other schema addition here -
+   blockHour (which hour slot it's dropped into, if any) and isCall
+   (whether it's a Calls-bucket item rather than a regular task). Both
+   already behave correctly left undefined (every check below treats
+   undefined the same as null/false), so this is purely for the "clean,
+   readable JSON" convention Josh's connected chats rely on - not required
+   for the app itself to work. */
+async function migrateBriefWeekViewFields_v1(){
+  const done = await sget('migrated_brief_week_view_fields_v1', false);
+  if(done) return;
+  let changed = false;
+  for(const d of state.defs){
+    if(d.blockHour===undefined){ d.blockHour = null; changed = true; }
+    if(d.isCall===undefined){ d.isCall = false; changed = true; }
+  }
+  if(changed) await sset('defs', state.defs);
+  await sset('migrated_brief_week_view_fields_v1', true);
+}
+
+/* ---------- Brief Tab Week View (time-blocking) ----------
+   A manual, drag-and-drop layer on top of the existing Brief tab - the
+   point is gathering real data on work patterns, not enforcing a
+   schedule, so NOTHING here is auto-placed or auto-reshuffled. That's a
+   deliberate split from computeJoshDayPlan()'s own forecasted placement
+   (used by Suggested Plan/capacity elsewhere): this view never reads or
+   writes through that engine, and an item's day here is only ever its
+   real dueDate or a deliberate plannedDate pin Josh set himself - the two
+   views can legitimately disagree about where a flexible item "is" until
+   Josh actually drags it here, at which point plannedDate is set and the
+   cap engine honors that same pin too (it already did, for the capacity
+   cascade tool - see pushDefToNextBusinessDay above). */
+
+const WEEK_VIEW_START_HOUR = 7;
+const WEEK_VIEW_END_HOUR = 15; // last row's start hour (3-4pm)
+
+/* Mon..Sun (7 ISO dates) for the week containing anchorISO - same
+   Monday-first math as currentWeekRange() above, generalized to any
+   anchor date instead of always "this week." */
+function weekDatesFor(anchorISO){
+  const dow = new Date(anchorISO+'T00:00:00').getDay(); // 0=Sun..6=Sat
+  const mondayOffset = dow===0 ? -6 : 1-dow;
+  const weekStart = addDays(anchorISO, mondayOffset);
+  const dates = [];
+  for(let i=0;i<7;i++) dates.push(addDays(weekStart, i));
+  return dates;
+}
+
+/* A regular (non-call) item's day in the Week View - see the header
+   comment above for why this is deliberately NOT the cap engine's
+   forecasted day. */
+function weekViewEffectiveDay(d){
+  return d.plannedDate || d.dueDate || null;
+}
+
+/* Every open, non-call item (any owner) whose effective day is `day`,
+   split into placed (has a blockHour, shows in a grid cell) and
+   unscheduled (shows in that day's tray). */
+function weekViewItemsForDay(day){
+  const items = state.defs.filter(d=>
+    d.status!=='Done' && !d.isCall && isUnitActiveByLocation(d.location) && weekViewEffectiveDay(d)===day
+  );
+  const placed = items.filter(d=>d.blockHour!=null).sort((a,b)=>a.blockHour-b.blockHour);
+  const unscheduled = items.filter(d=>d.blockHour==null);
+  return {placed, unscheduled};
+}
+
+/* Every open call for `day`, oldest-added first so the bucket's order
+   stays stable as calls get checked off rather than reshuffling. */
+function weekViewCallsForDay(day){
+  return state.defs.filter(d=>d.isCall && d.status!=='Done' && weekViewEffectiveDay(d)===day)
+    .sort((a,b)=>(a.createdDate||'').localeCompare(b.createdDate||''));
+}
+
+/* Where day's whole Calls bucket currently sits - shared by every call
+   that day (one bucket placement, not one per call), per the spec's "the
+   bucket itself can be dropped into a time slot." */
+function weekViewCallBucketHour(day){
+  const h = state.callBucketHours && state.callBucketHours[day];
+  return (h===undefined || h===null) ? null : h;
+}
+
+/* bump = moved later the same day; push = moved to a different day; null
+   = moved earlier the same day - logged either way, but not one of the
+   two named patterns Josh asked to track counts for. */
+function weekViewMoveKind(fromDay, fromHour, toDay, toHour){
+  if(fromDay !== toDay) return 'push';
+  if(fromHour!=null && toHour!=null && toHour > fromHour) return 'bump';
+  return null;
+}
+
+/* Append-only log of every Week View placement/move/completion, kept in
+   its own app_data key rather than folded into `defs` - a growing history
+   of moves would otherwise bloat the one blob every tab reads on every
+   load. Judgment call per the spec's own "use your judgment, tell me what
+   you chose" - documented in CHANGELOG-brief-week-view.md. */
+async function logTimeBlockEvent(itemId, action, from, to){
+  state.timeBlockLog.push({
+    id: uid(), itemId, action,
+    from: from || null, to: to || null,
+    moveKind: (from && to) ? weekViewMoveKind(from.day, from.hour, to.day, to.hour) : null,
+    timestamp: new Date().toISOString()
+  });
+  await sset('timeBlockLog', state.timeBlockLog);
+}
+
+/* The single entry point every Week View drag of a regular item goes
+   through, so the state change and its log entry can never drift apart.
+   hour:null drops it back into the day's unscheduled tray. */
+async function placeWeekViewItem(defId, day, hour){
+  const d = state.defs.find(x=>x.id===defId);
+  if(!d) return;
+  const fromDay = weekViewEffectiveDay(d);
+  const fromHour = d.blockHour; // may be null - it can have a day (its dueDate) while still sitting in the tray
+  const everLogged = state.timeBlockLog.some(e=>e.itemId===defId);
+  d.plannedDate = day;
+  d.blockHour = hour;
+  await sset('defs', state.defs);
+  await logTimeBlockEvent(defId, everLogged ? 'moved' : 'placed',
+    everLogged ? {day:fromDay, hour:fromHour} : null,
+    {day, hour});
+}
+
+/* Calls never change day by dragging (a call's day is just whichever
+   day's bucket it was added to) - only the bucket's hour, within its own
+   day, is draggable. See CHANGELOG-brief-week-view.md for why. */
+async function placeWeekViewCallBucket(day, hour){
+  const itemId = 'calls:'+day;
+  const fromHour = weekViewCallBucketHour(day);
+  const everLogged = state.timeBlockLog.some(e=>e.itemId===itemId);
+  state.callBucketHours[day] = hour;
+  await sset('callBucketHours', state.callBucketHours);
+  await logTimeBlockEvent(itemId, everLogged ? 'moved' : 'placed',
+    everLogged ? {day, hour:fromHour} : null,
+    {day, hour});
+}
+
+/* A new Calls-bucket item - shaped like a quick, flexible, Josh-owned def
+   (so it rides every existing mechanism for free: cap exemption, chat-safe
+   writes, Mark Done) with isCall:true as the only thing that routes it
+   into the bucket instead of the regular tray/grid. */
+async function addCall(day, text){
+  const newDef = {
+    id: uid(), location:'', description: text, owner:'Josh',
+    dueDate: day, dueType:'flexible', priority:'Medium', category:'Construction',
+    isCall: true, effortTier:'quick', estimatedMinutes:10,
+    status:'DO', pushCount:0, deferCount:0, pushReason:'', createdDate: todayISO(),
+    completedDate:null, verifier:null, followUpDate:null, startedAt:null,
+    plannedDate: day, blockHour: null, notes: []
+  };
+  state.defs.push(newDef);
+  await sset('defs', state.defs);
+  return newDef;
+}
+
+/* Basic aggregates over timeBlockLog for the Patterns view - per the
+   spec's own "can be basic, a list/table is fine." mostPushed resolves
+   back to each item's current description (or a placeholder if it's since
+   been deleted) so the list is readable, not just a wall of ids. */
+function weekViewPatterns(){
+  const log = state.timeBlockLog || [];
+  const pushCounts = {}, bumpCounts = {};
+  let totalBumps = 0, totalPushes = 0;
+  const completionByHour = {};
+  for(const e of log){
+    if(e.action==='moved' || e.action==='placed'){
+      if(e.moveKind==='push'){ pushCounts[e.itemId] = (pushCounts[e.itemId]||0)+1; totalPushes++; }
+      else if(e.moveKind==='bump'){ bumpCounts[e.itemId] = (bumpCounts[e.itemId]||0)+1; totalBumps++; }
+    }
+    if(e.action==='completed' && e.to && e.to.hour!=null){
+      completionByHour[e.to.hour] = (completionByHour[e.to.hour]||0)+1;
+    }
+  }
+  const describeItem = (itemId)=>{
+    if(itemId.startsWith('calls:')) return 'Calls bucket — ' + fmtDate(itemId.slice(6));
+    const d = state.defs.find(x=>x.id===itemId);
+    return d ? d.description : '(item since deleted)';
+  };
+  const mostPushed = Object.entries(pushCounts)
+    .map(([itemId,count])=>({itemId, count, description: describeItem(itemId)}))
+    .sort((a,b)=>b.count-a.count).slice(0,10);
+  const mostBumped = Object.entries(bumpCounts)
+    .map(([itemId,count])=>({itemId, count, description: describeItem(itemId)}))
+    .sort((a,b)=>b.count-a.count).slice(0,10);
+  const completionByHourArr = [];
+  for(let h=WEEK_VIEW_START_HOUR; h<=WEEK_VIEW_END_HOUR; h++) completionByHourArr.push({hour:h, count: completionByHour[h]||0});
+  return {mostPushed, mostBumped, completionByHourArr, totalBumps, totalPushes};
 }
 
 /* Projects a unit's remaining linear-track phases forward from its

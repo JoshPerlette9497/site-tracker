@@ -205,3 +205,39 @@
   .week-strip-bar-fill.tight{background:var(--stamp-amber);}
   .week-strip-bar-fill.over{background:var(--stamp-red);}
   .week-strip-day-mins{font-size:10px; color:var(--ink-dim);}
+  /* Brief Tab Week View (time-blocking) - a CSS grid (hour-label column +
+     N day columns) shared by both layouts: desktop renders 7 day columns,
+     mobile renders 1 (see renderBriefWeekView in js/render.js). */
+  .wv-grid{display:grid; gap:3px; margin:0 0 20px; font-size:11px;}
+  .wv-hour-col{
+    display:flex; align-items:center; justify-content:flex-end;
+    padding:4px 6px 4px 0; color:var(--ink-dim); font-size:10px; font-weight:700; white-space:nowrap;
+  }
+  .wv-day-header{
+    text-align:center; font-weight:700; color:var(--ink); font-size:11px;
+    padding:4px 2px; text-transform:uppercase; letter-spacing:0.5px;
+  }
+  .wv-day-header.wv-today-col{color:var(--brand-dark);}
+  .wv-day-date{font-size:10px; font-weight:400; color:var(--ink-dim); text-transform:none; letter-spacing:0;}
+  .wv-cell{
+    background:var(--surface); border:1px solid var(--line); border-radius:6px;
+    min-height:34px; padding:2px; display:flex; flex-direction:column; gap:2px;
+  }
+  .wv-dropcell-hover{border-color:var(--brand-dark); border-width:2px; background:#E1EFEF;}
+  .wv-chip{
+    background:#fff; border:1px solid var(--line); border-left:4px solid var(--brand);
+    border-radius:5px; padding:3px 5px; font-size:10.5px; line-height:1.3;
+  }
+  .wv-chip-handle{
+    display:flex; align-items:center; gap:4px; cursor:grab; touch-action:none;
+    user-select:none; font-weight:700; color:var(--ink-dim); font-size:9px; text-transform:uppercase;
+  }
+  .wv-chip-text{color:var(--ink); margin-top:1px; word-break:break-word;}
+  .wv-pin{font-size:10px;}
+  .wv-calls-bucket{border-left-color:var(--brand-dark);}
+  .wv-call-row{
+    display:flex; align-items:center; gap:5px; font-size:10px; margin-top:3px; cursor:pointer;
+    text-transform:none; letter-spacing:normal; color:var(--ink); font-weight:400;
+  }
+  .wv-call-row input{width:14px; height:14px; margin:0; flex-shrink:0;}
+  .wv-dragging-clone{box-shadow:0 8px 20px rgba(0,0,0,0.25); cursor:grabbing;}
