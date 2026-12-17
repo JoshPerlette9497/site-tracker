@@ -494,15 +494,17 @@ let qcReviewDraft = {};
    currently expanded underneath the strip. Collapsed by default. */
 let expandedWeekStripDay = null;
 /* Brief Tab Week View (time-blocking) - which sub-view of the Brief tab is
-   showing, and the Week View's own navigation/UI state. weekViewAnchorDate
-   is any date inside the week the desktop grid is currently showing (null
-   = this week); weekViewMobileDay is the single date the phone layout is
-   currently showing (null = today). Both reset to "now" on their own, not
-   tied to each other, since a phone and a desktop viewing this app don't
-   need to stay in lockstep. */
+   showing, and the Week View's own navigation state. weekViewAnchorDate is
+   any date inside the week currently showing (null = this week) - the
+   same full 7-day grid renders on phone and PC alike (see
+   renderBriefWeekView in js/render.js); on a narrow screen it's just wider
+   than the viewport and scrolls horizontally, same as any other wide
+   table, rather than switching to a different single-day layout - that
+   was tried first and dropped because it made dragging an item to a
+   different day impossible on a phone (the other day simply wasn't
+   rendered to drop onto). */
 let briefViewMode = 'today';
 let weekViewAnchorDate = null;
-let weekViewMobileDay = null;
 let weekViewAddCallOpenFor = null;
 
 const LOG_HISTORY_SEED = [
