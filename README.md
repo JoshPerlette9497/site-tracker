@@ -353,6 +353,20 @@ Verified: a fresh QC Check with all-Pass/N/A now correctly marks the group Done 
 
 **Test plan:** start a QC Check on any phase, mark every item Pass (or N/A where it applies), tap Finish — confirm the phase now shows Done on the unit's card without touching any other checkbox. Start a new check on that same phase, mark one item Issue, Finish — confirm that one item's checkbox clears and the phase drops out of Done.
 
+## Data update: Dec 16–17, 2026 14-day look-ahead
+Josh sent a written list of deficiency/task changes from his 14-day look-ahead review, to be applied directly to the live `defs` data in Supabase rather than through this app's own UI (a one-time batch, not a code change). Applied straight to the database via SQL against `app_data`'s `defs` key, matched by each item's exact `id` — nothing else in `app_data` was touched (units, phases, `ctEnd`, round history, and the playbook library were all left exactly as they were, per the instructions, since Josh updates those himself).
+
+**What changed:**
+- **9 items marked Done**, `completedDate` set to 2026-12-16 (filters/heat vents on JB01, the JB01 electric heaters and dummy-slab note, the JB01 AC-install note, the drywall-pace check, the Juniper Site tool bucket and Nathan-in-Okotoks items, and a hardware-store pickup note).
+- **21 items had their due date moved** (mostly to 2026-12-18/21/22/23, a few out to January as the look-ahead shifted), including the three JB20 Playbook-generated rows (`ar0af6qdm0le`, `iow8nb26m0le`, `qfzl8ll54nkz`) — their due dates were set directly on the `defs` row itself, exactly as instructed, without touching JB20's phase or `ctEnd` (which would have re-triggered the Playbook engine and moved them a different way).
+- **2 of those also got reworded**: the CSM floor-leveling item now reads "CSM installing x2 bags per unit floor leveling Dec 18 — HOLD ACCOUNTABLE," and the wall-samples item now reads "Wall samples for sales (DEFERRED)."
+- **3 items confirmed on track, left untouched**: Ultralite OH door install, door stops after boarding, Juniper signage + generator.
+- **13 new items added**, each shaped like an existing Josh-owned def (`owner: 'Josh'`, `status: 'DO'`, `pushCount`/`deferCount: 0`, `createdDate: '2026-12-17'`, empty `notes`) — due dates from 2026-12-18 through 2027-01-15, four of them `priority: 'High'` as specified (gas/propane solution for the LB80 heaters, the JB20 frame-check packet, and the two safety-app deadlines), the rest `Medium`. **Judgment call, not specified in the source list:** `effortTier` (quick vs. substantial) for Josh's own daily cap — the three items that are clearly extended work sessions (the Safety app working sessions, the JB20 frame-check packet, and running the `brief-week-view.md` spec) were set to substantial (30 min); everything else quick (10 min).
+
+**Nothing was skipped** — every id referenced in the instructions was found and matched exactly as given, and none of the 13 new items already existed under a different wording, so nothing needed a fallback description+location match or a skip note.
+
+Section 1 (unit phase/`ctEnd` changes for JB01 and JB20) and section 5 (a short "don't add" list of already-covered items) were informational only and intentionally not applied by this update, per the instructions.
+
 ## Safety walkthrough photo storage (one-time setup required)
 The daily Safety Walkthrough feature (Brief tab) uploads per-checklist-item
 photos to a Supabase Storage bucket named `hazard-photos` (`js/storage.js`:
