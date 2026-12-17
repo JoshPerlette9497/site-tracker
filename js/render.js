@@ -39,7 +39,20 @@ function nowSection(orderedPlan){
   return `<div class="section-title">Now</div><div class="now-card">${inner}</div>`;
 }
 
+function briefModeToggleHtml(){
+  return `<div class="row" style="margin:0 4px 12px; gap:6px;">
+    <button class="btn small ${briefViewMode==='today'?'':'ghost'} brief-mode-pick" data-mode="today" style="flex:1;">Today</button>
+    <button class="btn small ${briefViewMode==='week'?'':'ghost'} brief-mode-pick" data-mode="week" style="flex:1;">Week View</button>
+  </div>`;
+}
+function wireBriefModeToggle(){
+  document.querySelectorAll('.brief-mode-pick').forEach(b=>b.onclick=()=>{
+    briefViewMode = b.dataset.mode; render();
+  });
+}
+
 function renderBrief(){
+  if(briefViewMode==='week'){ renderBriefWeekView(); return; }
   const today = todayISO();
   const tomorrow = addDays(today, 1);
 
@@ -64,7 +77,8 @@ function renderBrief(){
 
   const orderedPlan = applyManualOrder(plan.selected);
 
-  let html = `<div class="section-title">Daily Brief — ${fmtDate(today)}</div>`;
+  let html = briefModeToggleHtml();
+  html += `<div class="section-title">Daily Brief — ${fmtDate(today)}</div>`;
 
   html += nowSection(orderedPlan);
 
@@ -115,6 +129,7 @@ function renderBrief(){
   html += `<div class="empty" style="margin-top:8px;">Backlog (pushed items): ${backlogCount}</div>`;
 
   app.innerHTML = html;
+  wireBriefModeToggle();
   wireCardActions();
   wireScheduleActions();
   wireCapacityActions();
@@ -781,11 +796,20 @@ function openSubtaskPromptModal(defId, onDone){
 /* Marks a deficiency done. Josh-owned items get asked how long it actually
    took first (builds real actual-vs-estimate history); Trade-owned items
    don't need that since Trade time was never budgeted in the first place. */
+/* logWeekViewCompletionIfPlaced: Week View's "completed: which day/hour it
+   was in when marked done" - a no-op for any item that was never dropped
+   into a grid slot (the overwhelming majority of Mark Done taps across the
+   rest of the app), so this never adds log noise outside the Week View. */
+async function logWeekViewCompletionIfPlaced(d){
+  if(d.blockHour!=null) await logTimeBlockEvent(d.id, 'completed', null, {day: weekViewEffectiveDay(d), hour: d.blockHour});
+}
+
 function markDefDoneWithTimeCheck(id, onComplete){
   const d = state.defs.find(x=>x.id===id);
   if(!d){ showToast('Could not find that deficiency — try reloading.'); return; }
   if(d.owner!=='Josh'){
     (async()=>{
+      await logWeekViewCompletionIfPlaced(d);
       d.status='Done'; d.completedDate=todayISO();
       await sset('defs', state.defs);
       onComplete();
@@ -803,6 +827,7 @@ function markDefDoneWithTimeCheck(id, onComplete){
   document.getElementById('actualTimeSave').onclick = async()=>{
     const val = document.getElementById('actualTimeSelect').value;
     d.actualMinutes = val ? Number(val) : null;
+    await logWeekViewCompletionIfPlaced(d);
     d.status='Done'; d.completedDate=todayISO();
     await sset('defs', state.defs);
     closeModal();
@@ -919,7 +944,11 @@ function openEditDefModal(defId, onSaved){
     d.dueType = dueType;
     // A planned date is a commitment made around a specific due date; once
     // that due date actually changes, the old plan no longer applies to it.
-    if(dueDate !== originalDueDate) d.plannedDate = null;
+    // blockHour (Week View's time-of-day slot) is tied to whichever day the
+    // item is actually sitting on, so it's invalidated the same way and at
+    // the same time - a stale hour slot would otherwise point at nothing
+    // once the day under it changes.
+    if(dueDate !== originalDueDate){ d.plannedDate = null; d.blockHour = null; }
     d.priority = document.getElementById('edPriority').value;
     d.category = document.getElementById('edCategory').value;
     d.verifier = document.getElementById('edVerifier').value.trim() || null;
@@ -2255,6 +2284,7 @@ function wireDefRowActions(){
     const d2 = state.defs.find(d=>d.id===id);
     d2.dueDate = val;
     d2.plannedDate = null; // old plan (if any) was made around whatever due date this had before
+    d2.blockHour = null; // and any Week View time slot was placed under that old day
     await sset('defs', state.defs);
     showToast('Due date set.');
     render();
@@ -3026,5 +3056,302 @@ function openPlaybookRuleModal(ruleId){
     await runPlaybookEngine();
     openPlaybookEditorModal();
   };
+}
+
+/* ---------- Brief Tab Week View (time-blocking) ----------
+   One shared grid renderer for both layouts (see data.js's header comment
+   above weekDatesFor for the full design rationale) - desktop passes 7
+   dates and gets a full week; mobile passes 1 date and gets a single full-
+   width day, with Prev/Next-day buttons and a swipe gesture instead of the
+   week-level nav. Drag reuses the same pointerdown->floating-clone->drop
+   pattern as the existing Suggested Plan reorder (js/render.js's
+   wireDragReorder), generalized from "nearest sibling in a list" to
+   "whichever grid cell is under the pointer" via elementFromPoint hit-
+   testing - no new library, same approach, 2D instead of 1D. */
+
+function weekViewDayLabel(day){
+  return new Date(day+'T00:00:00').toLocaleDateString('en-US',{weekday:'short'});
+}
+function weekViewHourLabel(h){
+  const period = h<12 ? 'am' : 'pm';
+  const hr12 = h%12===0 ? 12 : h%12;
+  return `${hr12}${period}`;
+}
+
+/* Collapses the spec's six listed item types down to five derived labels
+   (no separate "Fixed appointment" data type exists in this app - a fixed
+   commitment is just dueType:'fixed' on any owner's item, already carried
+   by the pin icon rendered alongside every chip, so it isn't also a
+   competing type label here). Checked in this order since an item could
+   technically match more than one (e.g. a Trade-owned playbook row). */
+function weekViewItemTypeInfo(d){
+  if(d.isCall) return {label:'Call', color:'var(--brand-dark)'};
+  if(d.source && d.source.ruleId) return {label:'Playbook', color:'var(--stamp-amber)'};
+  if((d.description||'').toUpperCase().startsWith('BUCKET')) return {label:'Bucket', color:'var(--ink-dim)'};
+  if(d.owner==='Trade') return {label:'Trade', color:'var(--stamp-green)'};
+  return {label:'Josh', color:'var(--brand)'};
+}
+
+function weekViewItemChipHtml(d){
+  const typeInfo = weekViewItemTypeInfo(d);
+  const pin = d.dueType==='fixed' ? '<span class="wv-pin" title="Fixed deadline">📌</span>' : '';
+  return `<div class="wv-chip" data-itemid="${d.id}" style="border-left-color:${typeInfo.color};">
+    <div class="wv-chip-handle">${pin}<span class="wv-chip-type">${typeInfo.label}</span></div>
+    <div class="wv-chip-text">${escapeHtml(d.description)}</div>
+  </div>`;
+}
+
+function weekViewCallRowHtml(c){
+  return `<label class="wv-call-row">
+    <input type="checkbox" class="wv-call-done" data-callid="${c.id}">
+    <span>${escapeHtml(c.description)}</span>
+  </label>`;
+}
+
+/* The Calls bucket chip - itself draggable (by its own handle, same as a
+   regular item chip) but only within its own day's column (see
+   startWeekViewChipDrag below), carrying every call for that day with it
+   wherever it lands. */
+function weekViewCallsBucketChipHtml(day){
+  const calls = weekViewCallsForDay(day);
+  return `<div class="wv-chip wv-calls-bucket" data-bucketday="${day}">
+    <div class="wv-chip-handle"><span class="wv-chip-type">Calls (${calls.length})</span></div>
+    ${calls.map(weekViewCallRowHtml).join('')}
+    ${weekViewAddCallOpenFor===day
+      ? `<input type="text" class="wv-call-add-input" data-day="${escapeHtml(day)}" placeholder="Name — what it's about" style="margin-top:4px;">
+         <div class="row" style="margin-top:4px; gap:4px;">
+           <button class="btn small ghost wv-call-add-cancel" data-day="${escapeHtml(day)}" style="flex:1;">Cancel</button>
+           <button class="btn small wv-call-add-save" data-day="${escapeHtml(day)}" style="flex:1;">Add</button>
+         </div>`
+      : `<button class="btn small ghost wv-call-add-open" data-day="${escapeHtml(day)}" style="width:100%; margin-top:4px;">+ Call</button>`}
+  </div>`;
+}
+
+/* The Calls row cell only shows the bucket here while it's still parked
+   (unplaced) - once it has an hour, it renders inside that hour's cell
+   instead (see renderWeekViewHourCellHtml), same "lives wherever it's
+   placed" rule a regular item follows. */
+function renderWeekViewCallsCellHtml(day){
+  return weekViewCallBucketHour(day)==null ? weekViewCallsBucketChipHtml(day) : '';
+}
+
+function renderWeekViewHourCellHtml(day, hour, placedItems){
+  let html = '';
+  if(weekViewCallBucketHour(day)===hour) html += weekViewCallsBucketChipHtml(day);
+  html += placedItems.filter(d=>d.blockHour===hour).map(weekViewItemChipHtml).join('');
+  return html;
+}
+
+function renderWeekViewGrid(dates){
+  const hours = [];
+  for(let h=WEEK_VIEW_START_HOUR; h<=WEEK_VIEW_END_HOUR; h++) hours.push(h);
+  const today = todayISO();
+  const itemsByDay = {};
+  for(const day of dates) itemsByDay[day] = weekViewItemsForDay(day);
+
+  let html = `<div class="wv-grid" style="grid-template-columns:56px repeat(${dates.length}, 1fr);">`;
+  html += `<div class="wv-hour-col"></div>`;
+  for(const day of dates){
+    html += `<div class="wv-day-header ${day===today?'wv-today-col':''}">${weekViewDayLabel(day)}<div class="wv-day-date">${fmtDate(day)}</div></div>`;
+  }
+  html += `<div class="wv-hour-col wv-row-label">Calls</div>`;
+  for(const day of dates){
+    html += `<div class="wv-cell wv-dropcell" data-day="${day}" data-hour="calls">${renderWeekViewCallsCellHtml(day)}</div>`;
+  }
+  html += `<div class="wv-hour-col wv-row-label">Unscheduled</div>`;
+  for(const day of dates){
+    html += `<div class="wv-cell wv-dropcell" data-day="${day}" data-hour="tray">${itemsByDay[day].unscheduled.map(weekViewItemChipHtml).join('')}</div>`;
+  }
+  for(const h of hours){
+    html += `<div class="wv-hour-col wv-row-label">${weekViewHourLabel(h)}</div>`;
+    for(const day of dates){
+      html += `<div class="wv-cell wv-dropcell" data-day="${day}" data-hour="${h}">${renderWeekViewHourCellHtml(day, h, itemsByDay[day].placed)}</div>`;
+    }
+  }
+  html += `</div>`;
+  return html;
+}
+
+function renderBriefWeekView(){
+  const isMobile = window.innerWidth < 700;
+  const anchor = isMobile ? (weekViewMobileDay || todayISO()) : (weekViewAnchorDate || todayISO());
+  const dates = isMobile ? [anchor] : weekDatesFor(anchor);
+
+  let html = briefModeToggleHtml();
+  html += `<div class="section-title">Week View<span style="display:flex; gap:6px;">
+    ${isMobile
+      ? `<button class="btn small ghost" id="wvPrevNav">←</button><button class="btn small ghost" id="wvTodayBtn">Today</button><button class="btn small ghost" id="wvNextNav">→</button>`
+      : `<button class="btn small ghost" id="wvPrevNav">←</button><button class="btn small ghost" id="wvTodayBtn">This Week</button><button class="btn small ghost" id="wvNextNav">→</button>`}
+    <button class="btn small" id="wvPatternsBtn">Patterns</button>
+  </span></div>`;
+  html += `<div class="helptext" style="margin:0 4px 10px;">Drag anything by its label into a slot. Nothing here auto-schedules or auto-reshuffles — this is just for placing things by hand so Josh can review patterns later.</div>`;
+  html += renderWeekViewGrid(dates);
+
+  app.innerHTML = html;
+  wireBriefModeToggle();
+  wireWeekViewControls(isMobile);
+  wireWeekViewDrag();
+  wireWeekViewCallRows();
+}
+
+function wireWeekViewControls(isMobile){
+  document.getElementById('wvPrevNav').onclick = ()=>{
+    if(isMobile) weekViewMobileDay = addDays(weekViewMobileDay||todayISO(), -1);
+    else weekViewAnchorDate = addDays(weekViewAnchorDate||todayISO(), -7);
+    render();
+  };
+  document.getElementById('wvNextNav').onclick = ()=>{
+    if(isMobile) weekViewMobileDay = addDays(weekViewMobileDay||todayISO(), 1);
+    else weekViewAnchorDate = addDays(weekViewAnchorDate||todayISO(), 7);
+    render();
+  };
+  document.getElementById('wvTodayBtn').onclick = ()=>{
+    if(isMobile) weekViewMobileDay = null; else weekViewAnchorDate = null;
+    render();
+  };
+  document.getElementById('wvPatternsBtn').onclick = openWeekViewPatternsModal;
+  if(isMobile) wireWeekViewSwipe();
+}
+
+/* Simple threshold-based horizontal swipe on the grid background (not on
+   a chip itself, so it never fights with picking an item up) - arrow
+   buttons above are the reliable primary control; this is the "swipe
+   between days is fine" bonus the spec allows without requiring it. */
+function wireWeekViewSwipe(){
+  const grid = document.querySelector('.wv-grid');
+  if(!grid) return;
+  let startX=null, startY=null, active=false;
+  grid.addEventListener('pointerdown', (e)=>{
+    if(e.target.closest('.wv-chip')) return;
+    startX = e.clientX; startY = e.clientY; active = true;
+  });
+  grid.addEventListener('pointerup', (e)=>{
+    if(!active) return;
+    active = false;
+    const dx = e.clientX-startX, dy = e.clientY-startY;
+    if(Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)*1.5){
+      weekViewMobileDay = addDays(weekViewMobileDay||todayISO(), dx<0 ? 1 : -1);
+      render();
+    }
+  });
+}
+
+function wireWeekViewDrag(){
+  const grid = document.querySelector('.wv-grid');
+  if(!grid) return;
+  grid.querySelectorAll('.wv-chip').forEach(chip=>{
+    const handle = chip.querySelector('.wv-chip-handle');
+    if(handle) handle.addEventListener('pointerdown', (e)=>{ e.preventDefault(); startWeekViewChipDrag(chip, e); });
+    const textEl = chip.querySelector('.wv-chip-text');
+    if(textEl){
+      textEl.style.cursor = 'pointer';
+      textEl.onclick = ()=> openEditDefModal(chip.dataset.itemid, render);
+    }
+  });
+}
+
+function startWeekViewChipDrag(chip, e){
+  const isBucket = chip.classList.contains('wv-calls-bucket');
+  const itemId = chip.dataset.itemid;
+  const bucketDay = chip.dataset.bucketday;
+  const startRect = chip.getBoundingClientRect();
+  const offsetX = e.clientX - startRect.left, offsetY = e.clientY - startRect.top;
+
+  const clone = chip.cloneNode(true);
+  clone.classList.add('wv-dragging-clone');
+  Object.assign(clone.style, {position:'fixed', left:startRect.left+'px', top:startRect.top+'px', width:startRect.width+'px', zIndex:'1000', pointerEvents:'none', opacity:'0.85'});
+  document.body.appendChild(clone);
+  chip.style.visibility = 'hidden';
+
+  let hoverCell = null;
+  function clearHover(){ if(hoverCell) hoverCell.classList.remove('wv-dropcell-hover'); hoverCell = null; }
+  function onMove(ev){
+    clone.style.left = (ev.clientX - offsetX) + 'px';
+    clone.style.top = (ev.clientY - offsetY) + 'px';
+    const el = document.elementFromPoint(ev.clientX, ev.clientY);
+    let cell = el ? el.closest('.wv-dropcell') : null;
+    // The Calls bucket only ever moves within its own day's column - a
+    // call's day is fixed by whichever day it was added to, never changed
+    // by dragging (see data.js's placeWeekViewCallBucket).
+    if(isBucket && cell && cell.dataset.day!==bucketDay) cell = null;
+    if(cell !== hoverCell){ clearHover(); if(cell){ cell.classList.add('wv-dropcell-hover'); hoverCell = cell; } }
+  }
+  function onUp(){
+    document.removeEventListener('pointermove', onMove);
+    document.removeEventListener('pointerup', onUp);
+    clone.remove();
+    chip.style.visibility = '';
+    const cell = hoverCell;
+    clearHover();
+    if(cell){
+      const day = cell.dataset.day;
+      const hourAttr = cell.dataset.hour;
+      const hour = (hourAttr==='tray' || hourAttr==='calls') ? null : Number(hourAttr);
+      (async()=>{
+        if(isBucket) await placeWeekViewCallBucket(bucketDay, hour);
+        else await placeWeekViewItem(itemId, day, hour);
+        render();
+      })();
+    }
+  }
+  document.addEventListener('pointermove', onMove);
+  document.addEventListener('pointerup', onUp);
+}
+
+/* Calls skip the Time Spent modal every other Mark Done goes through - that
+   modal exists to build real actual-vs-estimate history, which doesn't mean
+   anything for a quick phone call, and popping it for every single call
+   checkbox would be exactly the kind of friction this whole page is trying
+   to avoid. Judgment call - see CHANGELOG-brief-week-view.md. */
+async function markCallDone(callId){
+  const d = state.defs.find(x=>x.id===callId);
+  if(!d) return;
+  await logWeekViewCompletionIfPlaced(d);
+  d.status = 'Done'; d.completedDate = todayISO();
+  await sset('defs', state.defs);
+  render();
+}
+
+function wireWeekViewCallRows(){
+  document.querySelectorAll('.wv-call-done').forEach(cb=>{
+    cb.onclick = (e)=>{ e.stopPropagation(); markCallDone(cb.dataset.callid); };
+  });
+  document.querySelectorAll('.wv-call-add-open').forEach(b=>b.onclick=(e)=>{
+    e.stopPropagation(); weekViewAddCallOpenFor = b.dataset.day; render();
+  });
+  document.querySelectorAll('.wv-call-add-cancel').forEach(b=>b.onclick=(e)=>{
+    e.stopPropagation(); weekViewAddCallOpenFor = null; render();
+  });
+  document.querySelectorAll('.wv-call-add-save').forEach(b=>b.onclick=async(e)=>{
+    e.stopPropagation();
+    const day = b.dataset.day;
+    const input = document.querySelector(`.wv-call-add-input[data-day="${CSS.escape(day)}"]`);
+    const text = input.value.trim();
+    if(!text) return;
+    await addCall(day, text);
+    weekViewAddCallOpenFor = null;
+    render();
+  });
+}
+
+function openWeekViewPatternsModal(){
+  const p = weekViewPatterns();
+  const rowHtml = (x)=>`<div class="card"><div class="row"><div class="item-name" style="font-size:13px;">${escapeHtml(x.description)}</div><div><b>${x.count}×</b></div></div></div>`;
+  let html = `<h2>Patterns</h2>
+    <div class="helptext" style="margin-bottom:10px;">Basic counts from every Week View placement so far — more useful the longer it's used.</div>
+    <div class="card">
+      <div class="row"><div class="item-meta">Total bumps (moved later, same day)</div><div><b>${p.totalBumps}</b></div></div>
+      <div class="row" style="margin-top:6px;"><div class="item-meta">Total pushes (moved to another day)</div><div><b>${p.totalPushes}</b></div></div>
+    </div>
+    <div class="section-title" style="margin-top:14px;">Most Pushed</div>
+    ${p.mostPushed.length ? p.mostPushed.map(rowHtml).join('') : '<div class="empty">Nothing pushed yet.</div>'}
+    <div class="section-title" style="margin-top:14px;">Most Bumped</div>
+    ${p.mostBumped.length ? p.mostBumped.map(rowHtml).join('') : '<div class="empty">Nothing bumped yet.</div>'}
+    <div class="section-title" style="margin-top:14px;">Completions by Hour</div>
+    <div class="card">${p.completionByHourArr.map(h=>`<div class="row" style="margin-top:2px;"><div class="item-meta">${weekViewHourLabel(h.hour)}</div><div>${h.count}</div></div>`).join('')}</div>
+    <div class="divider"></div>
+    <button class="btn ghost" id="wvPatternsClose" style="width:100%;">Close</button>`;
+  showModal(html);
+  document.getElementById('wvPatternsClose').onclick = closeModal;
 }
 

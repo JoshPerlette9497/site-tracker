@@ -367,6 +367,13 @@ Josh sent a written list of deficiency/task changes from his 14-day look-ahead r
 
 Section 1 (unit phase/`ctEnd` changes for JB01 and JB20) and section 5 (a short "don't add" list of already-covered items) were informational only and intentionally not applied by this update, per the instructions.
 
+## Brief Tab → Week View (time-blocking)
+A new "Week View" toggle on the Brief tab, next to the existing daily view — a manual drag-and-drop week/day grid for time-blocking Josh's own day, built from his own written spec. The point is gathering data on real work patterns (what fits which times of day, what gets bumped or pushed and how often), not enforcing a schedule — nothing on this page auto-schedules or auto-reshuffles anything, Josh places everything by hand.
+
+Full detail — every judgment call, what was and wasn't built, and what still needs Josh's own testing — is in **[`CHANGELOG-brief-week-view.md`](./CHANGELOG-brief-week-view.md)** at the repo root, per his own request to keep that running separately so it can be reviewed without reading the code.
+
+**Test plan:** see the "What still needs Josh's eyes" section of that file.
+
 ## Safety walkthrough photo storage (one-time setup required)
 The daily Safety Walkthrough feature (Brief tab) uploads per-checklist-item
 photos to a Supabase Storage bucket named `hazard-photos` (`js/storage.js`:

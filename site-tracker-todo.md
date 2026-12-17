@@ -9,3 +9,4 @@
 - [ ] Decide whether Playbook-generated tasks should default to `owner: 'Josh'` (current default) or `owner: 'Trade'` for some rule types — flagged as a judgment call in the README
 - [ ] Tune `phaseDurations` for real phases (all default to 3 days right now) and consider shortening Roofing/rough-in durations to compensate for the known real-world overlap (v1 projects them in a line)
 - [ ] Week Overload view doesn't use the new week-view hook (`playbookProjectedTransitions()`) yet — data is exposed but not wired into that screen
+- [ ] Test Brief Tab Week View (time-blocking) — try it on your phone first (the real daily-use case), drag a few things around, add/check off a call, drop the Calls bucket into a slot, check Patterns. Built and headless-tested; see `CHANGELOG-brief-week-view.md` for the full list of judgment calls and what to look at. Not marked done — you test it, then say so.
