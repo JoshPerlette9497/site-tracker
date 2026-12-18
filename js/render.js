@@ -47,7 +47,16 @@ function briefModeToggleHtml(){
 }
 function wireBriefModeToggle(){
   document.querySelectorAll('.brief-mode-pick').forEach(b=>b.onclick=()=>{
-    briefViewMode = b.dataset.mode; render();
+    const enteringWeekView = b.dataset.mode==='week' && briefViewMode!=='week';
+    briefViewMode = b.dataset.mode;
+    render();
+    // render() always restores whatever scroll position existed before
+    // this click (so re-rendering after a drag/edit never jumps the page
+    // around) - scrolling to today has to happen AFTER that restoration,
+    // and only the moment Week View is first opened, not on every
+    // re-render while already in it (which would yank the page back to
+    // today every time you drag something into a different day).
+    if(enteringWeekView) scrollWeekViewToToday();
   });
 }
 
@@ -3059,18 +3068,21 @@ function openPlaybookRuleModal(ruleId){
 }
 
 /* ---------- Brief Tab Week View (time-blocking) ----------
-   One shared grid renderer for both layouts (see data.js's header comment
-   above weekDatesFor for the full design rationale) - desktop passes 7
-   dates and gets a full week; mobile passes 1 date and gets a single full-
-   width day, with Prev/Next-day buttons and a swipe gesture instead of the
-   week-level nav. Drag reuses the same pointerdown->floating-clone->drop
-   pattern as the existing Suggested Plan reorder (js/render.js's
-   wireDragReorder), generalized from "nearest sibling in a list" to
-   "whichever grid cell is under the pointer" via elementFromPoint hit-
-   testing - no new library, same approach, 2D instead of 1D. */
+   A vertical, day-by-day board - one full-width section per day, each
+   holding a Calls row, an Unscheduled row, then one row per hour,
+   everything rendered as normal full-size cards (same .card/.item-name/
+   .item-meta look as the rest of this app) in normal vertical document
+   flow. Replaced an earlier side-scrolling 7-column grid after Josh tried
+   it and couldn't read item descriptions in the cramped columns - see
+   CHANGELOG-brief-week-view.md's "Follow-up: vertical layout" for the
+   full story. Drag reuses the same pointerdown->floating-clone->drop
+   pattern as the existing Suggested Plan reorder (wireDragReorder above,
+   same rAF throttling and the same vertical near-edge auto-scroll),
+   generalized from "nearest sibling in a list" to "whichever row is under
+   the pointer" via elementFromPoint hit-testing - no new library. */
 
 function weekViewDayLabel(day){
-  return new Date(day+'T00:00:00').toLocaleDateString('en-US',{weekday:'short'});
+  return new Date(day+'T00:00:00').toLocaleDateString('en-US',{weekday:'long'});
 }
 function weekViewHourLabel(h){
   const period = h<12 ? 'am' : 'pm';
@@ -3081,9 +3093,9 @@ function weekViewHourLabel(h){
 /* Collapses the spec's six listed item types down to five derived labels
    (no separate "Fixed appointment" data type exists in this app - a fixed
    commitment is just dueType:'fixed' on any owner's item, already carried
-   by the pin icon rendered alongside every chip, so it isn't also a
-   competing type label here). Checked in this order since an item could
-   technically match more than one (e.g. a Trade-owned playbook row). */
+   by its own "Fixed" note on the card, so it isn't also a competing type
+   label here). Checked in this order since an item could technically
+   match more than one (e.g. a Trade-owned playbook row). */
 function weekViewItemTypeInfo(d){
   if(d.isCall) return {label:'Call', color:'var(--brand-dark)'};
   if(d.source && d.source.ruleId) return {label:'Playbook', color:'var(--stamp-amber)'};
@@ -3092,12 +3104,22 @@ function weekViewItemTypeInfo(d){
   return {label:'Josh', color:'var(--brand)'};
 }
 
-function weekViewItemChipHtml(d){
+/* Same drag-handle + body shell the Suggested Plan reorder already uses
+   (.plan-schedule-item / .drag-handle / .plan-schedule-item-body), so a
+   full-size, fully-readable card costs no new CSS for the shell itself -
+   only the handle starts a drag; tapping the card body opens the regular
+   Edit screen, same as everywhere else in the app. */
+function weekViewItemCardHtml(d){
   const typeInfo = weekViewItemTypeInfo(d);
-  const pin = d.dueType==='fixed' ? '<span class="wv-pin" title="Fixed deadline">📌</span>' : '';
-  return `<div class="wv-chip" data-itemid="${d.id}" style="border-left-color:${typeInfo.color};">
-    <div class="wv-chip-handle">${pin}<span class="wv-chip-type">${typeInfo.label}</span></div>
-    <div class="wv-chip-text">${escapeHtml(d.description)}</div>
+  const pinText = d.dueType==='fixed' ? ' · 📌 Fixed' : '';
+  return `<div class="plan-schedule-item wv-vitem" data-itemid="${d.id}">
+    <div class="drag-handle" title="Drag to move">⠿</div>
+    <div class="plan-schedule-item-body">
+      <div class="card wv-vitem-card" style="border-left:4px solid ${typeInfo.color};">
+        <div class="item-name">${escapeHtml(d.description)}</div>
+        <div class="item-meta">${typeInfo.label}${pinText}</div>
+      </div>
+    </div>
   </div>`;
 }
 
@@ -3108,74 +3130,64 @@ function weekViewCallRowHtml(c){
   </label>`;
 }
 
-/* The Calls bucket chip - itself draggable (by its own handle, same as a
-   regular item chip) but only within its own day's column (see
+/* The Calls bucket - itself draggable (by its own handle, same as a
+   regular item card) but only within its own day's section (see
    startWeekViewChipDrag below), carrying every call for that day with it
    wherever it lands. */
-function weekViewCallsBucketChipHtml(day){
+function weekViewCallsBucketCardHtml(day){
   const calls = weekViewCallsForDay(day);
-  return `<div class="wv-chip wv-calls-bucket" data-bucketday="${day}">
-    <div class="wv-chip-handle"><span class="wv-chip-type">Calls (${calls.length})</span></div>
-    ${calls.map(weekViewCallRowHtml).join('')}
-    ${weekViewAddCallOpenFor===day
-      ? `<input type="text" class="wv-call-add-input" data-day="${escapeHtml(day)}" placeholder="Name — what it's about" style="margin-top:4px;">
-         <div class="row" style="margin-top:4px; gap:4px;">
-           <button class="btn small ghost wv-call-add-cancel" data-day="${escapeHtml(day)}" style="flex:1;">Cancel</button>
-           <button class="btn small wv-call-add-save" data-day="${escapeHtml(day)}" style="flex:1;">Add</button>
-         </div>`
-      : `<button class="btn small ghost wv-call-add-open" data-day="${escapeHtml(day)}" style="width:100%; margin-top:4px;">+ Call</button>`}
+  return `<div class="plan-schedule-item wv-vitem wv-calls-bucket" data-bucketday="${day}">
+    <div class="drag-handle" title="Drag to move">⠿</div>
+    <div class="plan-schedule-item-body">
+      <div class="card wv-vitem-card" style="border-left:4px solid var(--brand-dark);">
+        <div class="item-name">Calls (${calls.length})</div>
+        ${calls.map(weekViewCallRowHtml).join('')}
+        ${weekViewAddCallOpenFor===day
+          ? `<input type="text" class="wv-call-add-input" data-day="${escapeHtml(day)}" placeholder="Name — what it's about" style="margin-top:8px;">
+             <div class="row" style="margin-top:6px; gap:6px;">
+               <button class="btn small ghost wv-call-add-cancel" data-day="${escapeHtml(day)}" style="flex:1;">Cancel</button>
+               <button class="btn small wv-call-add-save" data-day="${escapeHtml(day)}" style="flex:1;">Add</button>
+             </div>`
+          : `<button class="btn small ghost wv-call-add-open" data-day="${escapeHtml(day)}" style="width:100%; margin-top:8px;">+ Call</button>`}
+      </div>
+    </div>
   </div>`;
 }
 
-/* The Calls row cell only shows the bucket here while it's still parked
-   (unplaced) - once it has an hour, it renders inside that hour's cell
-   instead (see renderWeekViewHourCellHtml), same "lives wherever it's
-   placed" rule a regular item follows. */
-function renderWeekViewCallsCellHtml(day){
-  return weekViewCallBucketHour(day)==null ? weekViewCallsBucketChipHtml(day) : '';
+/* One labeled row within a day's section (Calls / Unscheduled / an hour) -
+   itemsHtml left empty renders as a slim dashed drop target (.wv-vrow-
+   items:empty in style.css) instead of an empty space the same height as
+   a full card, so a mostly-quiet day doesn't turn into a wall of blank
+   rows. */
+function weekViewRowHtml(day, hourAttr, labelText, itemsHtml){
+  return `<div class="wv-vrow">
+    <div class="wv-vrow-label">${escapeHtml(labelText)}</div>
+    <div class="wv-vrow-items wv-dropcell" data-day="${escapeHtml(day)}" data-hour="${escapeHtml(hourAttr)}">${itemsHtml || ''}</div>
+  </div>`;
 }
 
-function renderWeekViewHourCellHtml(day, hour, placedItems){
-  let html = '';
-  if(weekViewCallBucketHour(day)===hour) html += weekViewCallsBucketChipHtml(day);
-  html += placedItems.filter(d=>d.blockHour===hour).map(weekViewItemChipHtml).join('');
-  return html;
-}
+function renderWeekViewDaySectionHtml(day){
+  const {placed, unscheduled} = weekViewItemsForDay(day);
+  const isToday = day===todayISO();
+  let html = `<div class="wv-day-section ${isToday?'wv-today-section':''}" data-day="${day}">`;
+  html += `<div class="wv-day-section-header">${weekViewDayLabel(day)} <span class="wv-day-section-date">${fmtDate(day)}</span>${isToday?' <span class="pill">Today</span>':''}</div>`;
 
-function renderWeekViewGrid(dates){
-  const hours = [];
-  for(let h=WEEK_VIEW_START_HOUR; h<=WEEK_VIEW_END_HOUR; h++) hours.push(h);
-  const today = todayISO();
-  const itemsByDay = {};
-  for(const day of dates) itemsByDay[day] = weekViewItemsForDay(day);
+  const callsHtml = weekViewCallBucketHour(day)==null ? weekViewCallsBucketCardHtml(day) : '';
+  html += weekViewRowHtml(day, 'calls', 'Calls', callsHtml);
+  html += weekViewRowHtml(day, 'tray', 'Unscheduled', unscheduled.map(weekViewItemCardHtml).join(''));
 
-  // minmax(110px, 1fr), not a plain 1fr: on a wide screen columns still
-  // just fill the available width evenly, but on a screen too narrow to
-  // fit all 7 at a readable 110px each, the grid overflows its .wv-scroll
-  // wrapper and scrolls sideways instead of squeezing chip text unreadably
-  // thin - the whole reason a different day is reachable (and droppable)
-  // on a phone at all.
-  let html = `<div class="wv-grid" style="grid-template-columns:56px repeat(${dates.length}, minmax(110px, 1fr));">`;
-  html += `<div class="wv-hour-col"></div>`;
-  for(const day of dates){
-    html += `<div class="wv-day-header ${day===today?'wv-today-col':''}">${weekViewDayLabel(day)}<div class="wv-day-date">${fmtDate(day)}</div></div>`;
-  }
-  html += `<div class="wv-hour-col wv-row-label">Calls</div>`;
-  for(const day of dates){
-    html += `<div class="wv-cell wv-dropcell" data-day="${day}" data-hour="calls">${renderWeekViewCallsCellHtml(day)}</div>`;
-  }
-  html += `<div class="wv-hour-col wv-row-label">Unscheduled</div>`;
-  for(const day of dates){
-    html += `<div class="wv-cell wv-dropcell" data-day="${day}" data-hour="tray">${itemsByDay[day].unscheduled.map(weekViewItemChipHtml).join('')}</div>`;
-  }
-  for(const h of hours){
-    html += `<div class="wv-hour-col wv-row-label">${weekViewHourLabel(h)}</div>`;
-    for(const day of dates){
-      html += `<div class="wv-cell wv-dropcell" data-day="${day}" data-hour="${h}">${renderWeekViewHourCellHtml(day, h, itemsByDay[day].placed)}</div>`;
-    }
+  for(let h=WEEK_VIEW_START_HOUR; h<=WEEK_VIEW_END_HOUR; h++){
+    let hourHtml = '';
+    if(weekViewCallBucketHour(day)===h) hourHtml += weekViewCallsBucketCardHtml(day);
+    hourHtml += placed.filter(d=>d.blockHour===h).map(weekViewItemCardHtml).join('');
+    html += weekViewRowHtml(day, String(h), weekViewHourLabel(h), hourHtml);
   }
   html += `</div>`;
   return html;
+}
+
+function renderWeekViewVertical(dates){
+  return `<div id="wvRoot">${dates.map(renderWeekViewDaySectionHtml).join('')}</div>`;
 }
 
 function renderBriefWeekView(){
@@ -3187,59 +3199,59 @@ function renderBriefWeekView(){
     <button class="btn small ghost" id="wvPrevNav">←</button><button class="btn small ghost" id="wvTodayBtn">This Week</button><button class="btn small ghost" id="wvNextNav">→</button>
     <button class="btn small" id="wvPatternsBtn">Patterns</button>
   </span></div>`;
-  html += `<div class="helptext" style="margin:0 4px 10px;">Drag anything by its label into a slot — on a narrow screen, scroll sideways first to bring the day you want into view, then drag. Nothing here auto-schedules or auto-reshuffles — this is just for placing things by hand so Josh can review patterns later.</div>`;
-  html += `<div class="wv-scroll">${renderWeekViewGrid(dates)}</div>`;
+  html += `<div class="helptext" style="margin:0 4px 10px;">Drag anything by its handle to move it between times or days. Nothing here auto-schedules or auto-reshuffles — this is just for placing things by hand so Josh can review patterns later.</div>`;
+  html += renderWeekViewVertical(dates);
 
   app.innerHTML = html;
   wireBriefModeToggle();
   wireWeekViewControls();
   wireWeekViewDrag();
   wireWeekViewCallRows();
-  scrollWeekViewToToday();
 }
 
-/* Same full grid renders at every screen width (see the state comment
-   above weekViewAnchorDate in js/data.js for why) - on a screen too narrow
-   to show all 7 columns at a readable width, .wv-scroll just scrolls
-   sideways like any other wide table, via plain native scrolling rather
-   than custom swipe-detection JS. Scrolled so today's column starts in
-   view rather than always opening on Monday. */
+/* Deliberately NOT called from inside renderBriefWeekView() itself - the
+   top-level render() wrapper always restores whatever scroll position
+   existed before it ran, specifically so re-rendering after something
+   like a drag or a checkbox tick never jumps the page around. Calling
+   this here would just get silently undone by that restore. Instead it's
+   called by whichever action should actually jump to today - entering
+   Week View for the first time, or tapping "This Week" - right after
+   render() has already finished (and already restored the old position),
+   so this one intentionally overrides that. */
 function scrollWeekViewToToday(){
-  const scrollEl = document.querySelector('.wv-scroll');
-  const todayCol = document.querySelector('.wv-day-header.wv-today-col');
-  if(scrollEl && todayCol) scrollEl.scrollLeft = Math.max(0, todayCol.offsetLeft - 56);
+  const todaySection = document.querySelector('.wv-day-section.wv-today-section');
+  if(todaySection) todaySection.scrollIntoView({block:'start'});
 }
 
 function wireWeekViewControls(){
   document.getElementById('wvPrevNav').onclick = ()=>{ weekViewAnchorDate = addDays(weekViewAnchorDate||todayISO(), -7); render(); };
   document.getElementById('wvNextNav').onclick = ()=>{ weekViewAnchorDate = addDays(weekViewAnchorDate||todayISO(), 7); render(); };
-  document.getElementById('wvTodayBtn').onclick = ()=>{ weekViewAnchorDate = null; render(); };
+  document.getElementById('wvTodayBtn').onclick = ()=>{ weekViewAnchorDate = null; render(); scrollWeekViewToToday(); };
   document.getElementById('wvPatternsBtn').onclick = openWeekViewPatternsModal;
 }
 
 function wireWeekViewDrag(){
-  const grid = document.querySelector('.wv-grid');
-  if(!grid) return;
-  grid.querySelectorAll('.wv-chip').forEach(chip=>{
-    const handle = chip.querySelector('.wv-chip-handle');
-    if(handle) handle.addEventListener('pointerdown', (e)=>{ e.preventDefault(); startWeekViewChipDrag(chip, e); });
-    const textEl = chip.querySelector('.wv-chip-text');
-    if(textEl){
-      textEl.style.cursor = 'pointer';
-      textEl.onclick = ()=> openEditDefModal(chip.dataset.itemid, render);
+  const root = document.getElementById('wvRoot');
+  if(!root) return;
+  root.querySelectorAll('.wv-vitem').forEach(item=>{
+    const handle = item.querySelector('.drag-handle');
+    if(handle) handle.addEventListener('pointerdown', (e)=>{ e.preventDefault(); startWeekViewChipDrag(item, e); });
+    if(!item.classList.contains('wv-calls-bucket')){
+      const card = item.querySelector('.wv-vitem-card');
+      if(card){
+        card.style.cursor = 'pointer';
+        card.onclick = ()=> openEditDefModal(item.dataset.itemid, render);
+      }
     }
   });
 }
 
-/* Same pointerdown -> floating clone -> drop pattern as before, but now
-   rAF-throttled like the existing Suggested Plan reorder (wireDragReorder
-   above) instead of doing the clone-position update and elementFromPoint
-   hit-test directly inside the pointermove handler. Touchscreens can fire
-   pointermove far more often than the screen's own 60fps refresh rate, so
-   updating on every single event (the original version of this function)
-   does real layout work more often than the screen can even show,
-   which is what Josh felt as lag - this does the same work at most once
-   per displayed frame instead, exactly like the code it's modeled on. */
+/* Same pointerdown -> floating clone -> drop pattern, rAF-throttled and
+   auto-scrolling near the top/bottom of the screen exactly like the
+   existing Suggested Plan reorder (wireDragReorder above) - this is now
+   literally the same orientation (vertical) that code already handles, so
+   it reuses the identical EDGE/MAX_SPEED/window.scrollBy approach rather
+   than the horizontal version the earlier grid layout needed. */
 function startWeekViewChipDrag(chip, e){
   const isBucket = chip.classList.contains('wv-calls-bucket');
   const itemId = chip.dataset.itemid;
@@ -3247,7 +3259,6 @@ function startWeekViewChipDrag(chip, e){
   const startRect = chip.getBoundingClientRect();
   const offsetX = e.clientX - startRect.left, offsetY = e.clientY - startRect.top;
   let lastClientX = e.clientX, lastClientY = e.clientY;
-  const scrollEl = document.querySelector('.wv-scroll');
 
   const clone = chip.cloneNode(true);
   clone.classList.add('wv-dragging-clone');
@@ -3258,27 +3269,29 @@ function startWeekViewChipDrag(chip, e){
   let hoverCell = null;
   function clearHover(){ if(hoverCell) hoverCell.classList.remove('wv-dropcell-hover'); hoverCell = null; }
 
-  // Holding near the left/right edge of the scrollable week while dragging
-  // scrolls it sideways, same EDGE/speed pattern the existing vertical
-  // drag (wireDragReorder above) already uses near the top/bottom of the
-  // screen - without this, a day more than about 2 columns away from
-  // wherever the drag started simply isn't reachable in one gesture.
-  const EDGE = 50, MAX_SPEED = 14;
-  function autoScroll(){
-    if(!scrollEl) return;
-    const rect = scrollEl.getBoundingClientRect();
-    if(lastClientX < rect.left + EDGE) scrollEl.scrollLeft -= MAX_SPEED * (1 - (lastClientX-rect.left)/EDGE);
-    else if(lastClientX > rect.right - EDGE) scrollEl.scrollLeft += MAX_SPEED * (1 - (rect.right-lastClientX)/EDGE);
-  }
+  // The bottom tab bar (nav.tabs) is fixed over the lowest slice of the
+  // screen on every phone - exactly where holding near the bottom edge to
+  // auto-scroll puts your finger. Hit-testing at the raw pointer position
+  // there would resolve to the nav bar itself rather than whatever's
+  // underneath it, making a drop target that's scrolled into that strip
+  // unreachable. Clamping the hit-test point (not the floating card's own
+  // visual position, which still tracks the real finger) just above the
+  // nav avoids that - read fresh each drag since the nav's real height
+  // varies with the device's safe-area inset.
+  const navEl = document.querySelector('nav.tabs');
+  const navHeight = navEl ? navEl.getBoundingClientRect().height : 60;
 
+  const EDGE = 70, MAX_SPEED = 16;
   let rafId = null;
   function tick(){
     clone.style.left = (lastClientX - offsetX) + 'px';
     clone.style.top = (lastClientY - offsetY) + 'px';
-    autoScroll();
-    const el = document.elementFromPoint(lastClientX, lastClientY);
+    if(lastClientY < EDGE) window.scrollBy(0, -MAX_SPEED * (1 - lastClientY/EDGE));
+    else if(lastClientY > window.innerHeight - EDGE) window.scrollBy(0, MAX_SPEED * (1 - (window.innerHeight-lastClientY)/EDGE));
+    const hitY = Math.min(lastClientY, window.innerHeight - navHeight - 4);
+    const el = document.elementFromPoint(lastClientX, hitY);
     let cell = el ? el.closest('.wv-dropcell') : null;
-    // The Calls bucket only ever moves within its own day's column - a
+    // The Calls bucket only ever moves within its own day's section - a
     // call's day is fixed by whichever day it was added to, never changed
     // by dragging (see data.js's placeWeekViewCallBucket).
     if(isBucket && cell && cell.dataset.day!==bucketDay) cell = null;
