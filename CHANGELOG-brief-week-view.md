@@ -5,8 +5,8 @@ Built Dec 17-18, 2026 from the rebuilt spec. This file exists so Josh can review
 ## What was built
 
 - A **Week View** toggle at the top of the Brief tab (next to the existing daily view — nothing about the daily Brief changed).
-- The **same 7-day (Mon–Sun) grid at every screen width**, hourly rows 7am–4pm, an Unscheduled tray and a Calls bucket per day. On a phone it's wider than the screen and scrolls sideways, same as any other wide table — see "Follow-up: phone feedback" below for why this replaced the original single-day phone layout.
-- **Drag and drop**, fully manual — no auto-scheduling or auto-reshuffling anywhere on this page. Reuses the same touch-and-mouse Pointer Events approach already used elsewhere in this app (Suggested Plan's drag-to-reorder), extended from "nearest spot in a list" to "whichever grid cell is under your finger/pointer," and throttled to the screen's own refresh rate the same way that existing code already is. No new library.
+- **A vertical, day-by-day board** (current layout, after two rounds of phone feedback — see the two "Follow-up" sections below for the full story): one full-width section per day, Monday through Sunday, each with a Calls row, an Unscheduled row, and one row per hour (7am–4pm), using the same full-size `.card` look as the rest of this app so descriptions are fully readable.
+- **Drag and drop**, fully manual — no auto-scheduling or auto-reshuffling anywhere on this page. Reuses the same touch-and-mouse Pointer Events approach already used elsewhere in this app (Suggested Plan's drag-to-reorder) — same rAF throttling, same near-edge auto-scroll — extended from "nearest spot in a list" to "whichever row is under your finger/pointer." No new library.
 - **Calls bucket**: every call listed individually (never collapsed to a count), each with its own checkbox, and the bucket itself draggable into an hour slot for that same day.
 - **Item type labels** (Josh / Trade / Call / Playbook / Bucket) and a 📌 pin icon on anything with a fixed due date.
 - **Patterns** screen (via the "Patterns" button): total bumps/pushes, the 10 most-pushed and most-bumped items, and completions by hour of day.
@@ -42,7 +42,7 @@ Built Dec 17-18, 2026 from the rebuilt spec. This file exists so Josh can review
 
 All three ride the app's existing chat-safe-writes machinery automatically (same `sget`/`sset` every other key uses) — nothing new was needed there.
 
-## Follow-up: phone feedback (dragging felt laggy; needed to reach other days)
+## Follow-up round 1: phone feedback (dragging felt laggy; needed to reach other days)
 
 After the first round, Josh tried it on his phone and reported two things: dragging and placing felt a touch laggy, and he needed to be able to drag an item to a different day of the week, which the original single-day phone layout made impossible (the other six days simply weren't rendered to drop onto).
 
@@ -52,10 +52,22 @@ After the first round, Josh tried it on his phone and reported two things: dragg
 
 This removed the single-day view, its own Prev/Next-day buttons, and the custom swipe gesture entirely (all replaced by plain native horizontal scrolling) — a net simplification, not a parallel mode to maintain.
 
+## Follow-up round 2: vertical layout (couldn't read task descriptions)
+
+Josh liked the functionality but said he couldn't see task descriptions nicely in the side-scrolling grid, and asked for a vertical layout "like my home and work log" instead.
+
+**What changed.** Replaced the 7-column side-scrolling grid with a vertical, day-by-day board: one full-width section per day (Monday first), each holding a Calls row, an Unscheduled row, then one row per hour, stacked top to bottom — all in normal page scrolling, no horizontal scroll at all anymore, on phone or desktop alike. Items render as full-size cards using the exact same `.card`/`.item-name`/`.item-meta` look the rest of this app already uses (Suggested Plan, Deficiencies, etc.), so descriptions are completely readable instead of squeezed into a ~110px-wide column. The drag handle card shell is the same `.plan-schedule-item`/`.drag-handle` markup the existing Suggested Plan reorder uses, so this added almost no new CSS for the cards themselves.
+
+Dragging across days now means dragging *down* the page (not sideways) — holding near the top/bottom edge of the screen while dragging auto-scrolls the page, reusing the app's existing vertical drag-to-reorder auto-scroll exactly as-is, rather than the horizontal version built for the grid layout. The page opens scrolled to today's section; a "This Week" button jumps back to it from anywhere in the week.
+
+**A real bug this caught before it reached Josh's phone:** while testing a drag across several days on a narrow viewport, the auto-scroll-while-dragging could land the drop point directly on top of the app's own fixed bottom tab bar (Brief/Units/Checklist/etc.) — which, since it's always rendered on top, silently swallowed the drop instead of landing on the row underneath it. Fixed by reading the tab bar's actual height (it varies by device, since it includes the phone's safe-area inset) and keeping the drag's hit-testing just above it, even while the floating card itself still visually follows the real finger position all the way down. Caught in headless testing on a phone-sized viewport, not something Josh ran into live.
+
+**Judgment call:** kept all 7 days in one continuous vertical scroll rather than a paged one-day-at-a-time view — closer to how a typical day-grouped task board reads, and it meant the existing vertical auto-scroll pattern could be reused directly instead of building a new paging mechanism. If a full week of placed items makes the scroll too long to be useful, says so and it can be made collapsible per day.
+
 ## What still needs Josh's eyes
 
-- Try the cross-day drag on your phone again, specifically holding near the left/right edge to confirm the auto-scroll-while-dragging feels right (not too fast/slow).
-- Confirm dragging/placing actually feels smoother now.
+- Confirm the vertical layout reads the way "like my home and work log" meant — if not, say what's different about it.
+- Confirm dragging feels smooth and that cross-day drags (scrolling down while held near the bottom edge) reach every day cleanly, including the very bottom of a long week.
 - The "first drag doesn't count as a push" rule (#8 above) — if that's not how you want Patterns to read, it's a one-line change.
 - Patterns is genuinely basic right now (a plain list/table, per the spec's own "can be basic"). More useful once there's a few weeks of real data in it.
 - Nothing here has been marked done — same as every other feature this session, you test it, then say so.
@@ -63,5 +75,5 @@ This removed the single-day view, its own Prev/Next-day buttons, and the custom 
 ## Not built (out of scope, not asked for)
 
 - Moving a call, or the whole Calls bucket, to a different day.
-- Any visual drag "reflow" animation inside a cell (the existing Suggested Plan reorder has a nicer sliding animation for its single list; cells here are small and usually hold 0-3 chips, so a plain appear/disappear was used instead to keep this shippable).
-- Weekend columns aren't collapsed/narrowed (they're just rendered the same width as every other day) — purely cosmetic, easy to adjust later if it's visually noisy.
+- Collapsing/hiding a day's section to shorten the overall scroll.
+- Weekend sections aren't visually distinguished from weekdays — purely cosmetic, easy to adjust later if it's wanted.

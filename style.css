@@ -205,45 +205,34 @@
   .week-strip-bar-fill.tight{background:var(--stamp-amber);}
   .week-strip-bar-fill.over{background:var(--stamp-red);}
   .week-strip-day-mins{font-size:10px; color:var(--ink-dim);}
-  /* Brief Tab Week View (time-blocking) - a CSS grid (hour-label column +
-     7 day columns), same markup at every screen width (see
-     renderBriefWeekView in js/render.js). .wv-scroll scrolls it sideways
-     on a screen too narrow to show all 7 columns at a readable width,
-     same as any other wide table - that's also what makes dragging an
-     item onto a day that doesn't fit on screen yet possible on a phone:
-     scroll it into view first, then drag. */
-  .wv-scroll{overflow-x:auto; -webkit-overflow-scrolling:touch; margin:0 -4px 20px; padding:0 4px;}
-  .wv-grid{display:grid; gap:3px; font-size:11px;}
-  .wv-hour-col{
-    display:flex; align-items:center; justify-content:flex-end;
-    padding:4px 6px 4px 0; color:var(--ink-dim); font-size:10px; font-weight:700; white-space:nowrap;
-    position:sticky; left:0; background:var(--paper); z-index:2;
+  /* Brief Tab Week View (time-blocking) - a vertical, day-by-day board:
+     one full-width section per day, each with a Calls row, an Unscheduled
+     row, then one row per hour, all in normal vertical page flow (see
+     renderBriefWeekView in js/render.js). Item cards reuse
+     .plan-schedule-item/.drag-handle/.plan-schedule-item-body from the
+     Suggested Plan reorder above, so the drag handle + full-size .card
+     shell need no separate CSS of their own here. */
+  .wv-day-section{margin-bottom:22px;}
+  .wv-day-section-header{
+    font-weight:800; font-size:14px; color:var(--ink); margin:0 4px 8px;
+    padding-bottom:6px; border-bottom:2px solid var(--brand-dark);
   }
-  .wv-day-header{
-    text-align:center; font-weight:700; color:var(--ink); font-size:11px;
-    padding:4px 2px; text-transform:uppercase; letter-spacing:0.5px;
+  .wv-today-section .wv-day-section-header{color:var(--brand-dark);}
+  .wv-day-section-date{font-weight:400; color:var(--ink-dim); font-size:12px;}
+  .wv-vrow{margin:0 0 10px;}
+  .wv-vrow-label{
+    font-size:11px; font-weight:700; color:var(--ink-dim); text-transform:uppercase;
+    letter-spacing:0.5px; margin:0 4px 4px;
   }
-  .wv-day-header.wv-today-col{color:var(--brand-dark);}
-  .wv-day-date{font-size:10px; font-weight:400; color:var(--ink-dim); text-transform:none; letter-spacing:0;}
-  .wv-cell{
-    background:var(--surface); border:1px solid var(--line); border-radius:6px;
-    min-height:34px; padding:2px; display:flex; flex-direction:column; gap:2px;
+  .wv-vrow-items{display:flex; flex-direction:column;}
+  .wv-vrow-items:empty{
+    min-height:30px; border:1.5px dashed var(--line); border-radius:8px; margin:0 4px;
   }
   .wv-dropcell-hover{border-color:var(--brand-dark); border-width:2px; background:#E1EFEF;}
-  .wv-chip{
-    background:#fff; border:1px solid var(--line); border-left:4px solid var(--brand);
-    border-radius:5px; padding:3px 5px; font-size:10.5px; line-height:1.3;
-  }
-  .wv-chip-handle{
-    display:flex; align-items:center; gap:4px; cursor:grab; touch-action:none;
-    user-select:none; font-weight:700; color:var(--ink-dim); font-size:9px; text-transform:uppercase;
-  }
-  .wv-chip-text{color:var(--ink); margin-top:1px; word-break:break-word;}
-  .wv-pin{font-size:10px;}
-  .wv-calls-bucket{border-left-color:var(--brand-dark);}
+  .wv-vitem-card{margin-bottom:0;}
   .wv-call-row{
-    display:flex; align-items:center; gap:5px; font-size:10px; margin-top:3px; cursor:pointer;
+    display:flex; align-items:center; gap:7px; font-size:13px; margin-top:6px; cursor:pointer;
     text-transform:none; letter-spacing:normal; color:var(--ink); font-weight:400;
   }
-  .wv-call-row input{width:14px; height:14px; margin:0; flex-shrink:0;}
+  .wv-call-row input{width:17px; height:17px; margin:0; flex-shrink:0;}
   .wv-dragging-clone{box-shadow:0 8px 20px rgba(0,0,0,0.25); cursor:grabbing;}
